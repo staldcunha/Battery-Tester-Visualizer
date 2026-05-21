@@ -130,6 +130,16 @@ def build_figures(df):
     min_hi = row_min.idxmax().replace("Cell Voltage ", "C")
     min_lo = row_min.idxmin().replace("Cell Voltage ", "C")
 
+    if cell_r_cols:
+        r_df_all  = df[cell_r_cols].astype(float)
+        r_max_val = float(r_df_all.max().max())
+        r_min_val = float(r_df_all.min().min())
+        r_max_id  = r_df_all.max().idxmax().replace("Cell Resistance ", "C")
+        r_min_id  = r_df_all.min().idxmin().replace("Cell Resistance ", "C")
+    else:
+        r_max_val = r_min_val = 0.0
+        r_max_id  = r_min_id  = "—"
+
     kpis = {
         "soc_range":        f"{df['State of Charge'].min():.0f}–{df['State of Charge'].max():.0f}",
         "total_ah":         f"{df['Ah'].iloc[-1]:.1f}",
@@ -141,6 +151,10 @@ def build_figures(df):
         "max_spread_cells": f"{max_hi} vs {max_lo}",
         "min_spread":       f"{cell_spread.min():.4f}",
         "min_spread_cells": f"{min_hi} vs {min_lo}",
+        "max_cell_r":       f"{r_max_val:.4f}",
+        "max_cell_r_id":    r_max_id,
+        "min_cell_r":       f"{r_min_val:.4f}",
+        "min_cell_r_id":    r_min_id,
         "samples":          f"{len(df):,}",
         "duration":         get_duration(df),
     }
@@ -188,19 +202,6 @@ def build_figures(df):
     ))
     apply_layout(fig_cur, "Discharge Current (A)")
     apply_time_xaxis(fig_cur)
-
-    # 4. High & low temperature over time
-    fig_temp = go.Figure()
-    fig_temp.add_trace(go.Scatter(
-        x=t_ds, y=df["High Temperature"].iloc[idx], mode="lines",
-        line=dict(color=DANGER, width=2), name="High Temperature",
-    ))
-    fig_temp.add_trace(go.Scatter(
-        x=t_ds, y=df["Low Temperature"].iloc[idx], mode="lines",
-        line=dict(color=ACCENT, width=2, dash="dot"), name="Low Temperature",
-    ))
-    apply_layout(fig_temp, "Temperature (°C)")
-    apply_time_xaxis(fig_temp)
 
     # 5. Per-cell voltage over time (selectable via legend)
     fig_spread_t = go.Figure()
@@ -260,11 +261,83 @@ def build_figures(df):
     apply_layout(fig_power, "Power output over time (W)")
     apply_time_xaxis(fig_power)
 
-    return kpis, fig_pv_soc, fig_discharge, fig_cur, fig_temp, fig_spread_t, fig_heatmap, fig_cell_r, fig_power
+    # 9. Amp-hours over time
+    fig_ah = go.Figure()
+    fig_ah.add_trace(go.Scatter(
+        x=t_ds, y=df["Ah"].iloc[idx], mode="lines",
+        line=dict(color="#5DCAA5", width=2),
+        fill="tozeroy", fillcolor="rgba(93,202,165,0.15)", name="Ah",
+    ))
+    apply_layout(fig_ah, "Amp-Hours (Ah) over time")
+    apply_time_xaxis(fig_ah)
+    fig_ah.update_yaxes(title_text="Ah")
+
+    # 10. Average temperature over time
+    avg_temp = (df["High Temperature"] + df["Low Temperature"]) / 2.0
+    fig_avg_temp = go.Figure()
+    fig_avg_temp.add_trace(go.Scatter(
+        x=t_ds, y=df["High Temperature"].iloc[idx], mode="lines",
+        line=dict(color=DANGER, width=1.5, dash="dot"), name="High Temp",
+    ))
+    fig_avg_temp.add_trace(go.Scatter(
+        x=t_ds, y=df["Low Temperature"].iloc[idx], mode="lines",
+        line=dict(color=ACCENT, width=1.5, dash="dot"), name="Low Temp",
+    ))
+    fig_avg_temp.add_trace(go.Scatter(
+        x=t_ds, y=avg_temp.iloc[idx], mode="lines",
+        line=dict(color=WARNING, width=2.5), name="Avg Temp",
+        fill="tozeroy", fillcolor="rgba(186,117,23,0.10)",
+    ))
+    apply_layout(fig_avg_temp, "Average Temperature over time (°C)")
+    apply_time_xaxis(fig_avg_temp)
+    fig_avg_temp.update_yaxes(title_text="Temperature (°C)")
+
+    # 11. Cell voltage delta (high – low) over time
+    fig_delta = go.Figure()
+    fig_delta.add_trace(go.Scatter(
+        x=t_ds, y=cell_spread.iloc[idx], mode="lines",
+        line=dict(color=DANGER, width=2),
+        fill="tozeroy", fillcolor="rgba(163,45,45,0.15)", name="Cell ΔV",
+    ))
+    apply_layout(fig_delta, "Cell Voltage Delta (High – Low) over time (V)")
+    apply_time_xaxis(fig_delta)
+    fig_delta.update_yaxes(title_text="ΔV (V)")
+
+    # 12. Cell resistance max / min lines over time
+    fig_r_lines = go.Figure()
+    apply_layout(fig_r_lines, "Cell Resistance — Max & Min over time (Ω)")
+    if cell_r_cols:
+        r_df = df[cell_r_cols]
+        r_max = r_df.max(axis=1)
+        r_min = r_df.min(axis=1)
+        r_max_cell = r_df.idxmax(axis=1).iloc[-1].replace("Cell Resistance ", "C")
+        r_min_cell = r_df.idxmin(axis=1).iloc[-1].replace("Cell Resistance ", "C")
+        for i, col in enumerate(cell_r_cols):
+            fig_r_lines.add_trace(go.Scatter(
+                x=t_ds, y=r_df[col].iloc[idx], mode="lines",
+                line=dict(color=CELL_COLORS[i % len(CELL_COLORS)], width=1),
+                name=col.replace("Cell Resistance ", "C"), opacity=0.5,
+            ))
+        fig_r_lines.add_trace(go.Scatter(
+            x=t_ds, y=r_max.iloc[idx], mode="lines",
+            line=dict(color=DANGER, width=2.5), name=f"Max ({r_max_cell})",
+        ))
+        fig_r_lines.add_trace(go.Scatter(
+            x=t_ds, y=r_min.iloc[idx], mode="lines",
+            line=dict(color="#5DCAA5", width=2.5), name=f"Min ({r_min_cell})",
+        ))
+    apply_time_xaxis(fig_r_lines)
+    fig_r_lines.update_yaxes(title_text="Resistance (Ω)")
+    fig_r_lines.update_layout(legend=dict(
+        bgcolor="rgba(0,0,0,0)", font=dict(size=9),
+        orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
+    ))
+
+    return kpis, fig_pv_soc, fig_discharge, fig_cur, fig_spread_t, fig_heatmap, fig_cell_r, fig_power, fig_ah, fig_avg_temp, fig_delta, fig_r_lines
 
 
 # ── layout ───────────────────────────────────────────────────────
-CHART_H = 280
+CHART_H = 420
 
 app.layout = dbc.Container(fluid=True, style={"background": BG_PAGE, "minHeight": "100vh", "padding": "20px"}, children=[
 
@@ -299,44 +372,43 @@ app.layout = dbc.Container(fluid=True, style={"background": BG_PAGE, "minHeight"
 
         dbc.Row(id="kpi-row", class_name="mb-3 g-2"),
 
-        # 1. Pack Voltage + SOC over time
+        # Row A: Pack Voltage+SOC | Discharge curve
         dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-pv-soc", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            dbc.Col(card(dcc.Graph(id="fig-pv-soc",    config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
+            dbc.Col(card(dcc.Graph(id="fig-discharge", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
         ], class_name="mb-3 g-2"),
 
-        # 2. Discharge curve
+        # Row B: Current | Power
         dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-discharge", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            dbc.Col(card(dcc.Graph(id="fig-cur",   config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
+            dbc.Col(card(dcc.Graph(id="fig-power", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
         ], class_name="mb-3 g-2"),
 
-        # 3. Current
+        # Row C: AH over time | Cell voltage delta
         dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-cur", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            dbc.Col(card(dcc.Graph(id="fig-ah",    config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
+            dbc.Col(card(dcc.Graph(id="fig-delta", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
         ], class_name="mb-3 g-2"),
 
-        # 4. Temperature
+        # Row D: Average temperature
         dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-temp", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            dbc.Col(card(dcc.Graph(id="fig-avg-temp", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
         ], class_name="mb-3 g-2"),
 
-        # 5. Cell voltages over time
+        # Row E: Cell voltages over time (full width, taller for legend)
         dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-spread-t", config={"displayModeBar": False}, style={"height": "340px"})), md=12),
+            dbc.Col(card(dcc.Graph(id="fig-spread-t", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
         ], class_name="mb-3 g-2"),
 
-        # 6. Heatmap
+        # Row F: Heatmap | Resistance bar
         dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-heatmap", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            dbc.Col(card(dcc.Graph(id="fig-heatmap", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
+            dbc.Col(card(dcc.Graph(id="fig-cell-r",  config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
         ], class_name="mb-3 g-2"),
 
-        # 7. Resistance
+        # Row G: Cell resistance max/min lines (full width, taller for legend)
         dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-cell-r", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
-        ], class_name="mb-3 g-2"),
-
-        # 8. Power
-        dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-power", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            dbc.Col(card(dcc.Graph(id="fig-r-lines", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
         ], class_name="mb-3 g-2"),
 
     ]),
@@ -370,18 +442,21 @@ def store_data(contents, filename):
     Output("fig-pv-soc",   "figure"),
     Output("fig-discharge","figure"),
     Output("fig-cur",      "figure"),
-    Output("fig-temp",     "figure"),
     Output("fig-spread-t", "figure"),
     Output("fig-heatmap",  "figure"),
     Output("fig-cell-r",   "figure"),
     Output("fig-power",    "figure"),
+    Output("fig-ah",       "figure"),
+    Output("fig-avg-temp", "figure"),
+    Output("fig-delta",    "figure"),
+    Output("fig-r-lines",  "figure"),
     Input("store",         "data"),
     prevent_initial_call=True,
 )
 def update_dashboard(store):
     empty = go.Figure()
     apply_layout(empty, "")
-    nothing = ({"display": "none"}, "", [], empty, empty, empty, empty, empty, empty, empty, empty)
+    nothing = ({"display": "none"}, "", [], empty, empty, empty, empty, empty, empty, empty, empty, empty, empty, empty)
 
     if store is None:
         return nothing
@@ -391,7 +466,7 @@ def update_dashboard(store):
     except Exception:
         return nothing
 
-    kpis, fig_pv_soc, fig_discharge, fig_cur, fig_temp, fig_spread_t, fig_heatmap, fig_cell_r, fig_power = build_figures(df)
+    kpis, fig_pv_soc, fig_discharge, fig_cur, fig_spread_t, fig_heatmap, fig_cell_r, fig_power, fig_ah, fig_avg_temp, fig_delta, fig_r_lines = build_figures(df)
 
     file_info = [
         html.Span(f"📄 {store['filename']}", style={"marginRight": "20px"}),
@@ -407,14 +482,17 @@ def update_dashboard(store):
         dbc.Col(kpi("Pack Voltage",     kpis["v_range"],    "V",   SUCCESS),   md=2, sm=4),
         dbc.Col(kpi("Max Cell Spread", kpis["max_spread"], "V", DANGER, comment=kpis["max_spread_cells"]), md=2, sm=4),
         dbc.Col(kpi("Min Cell Spread", kpis["min_spread"], "V", ACCENT, comment=kpis["min_spread_cells"]), md=2, sm=4),
+        dbc.Col(kpi("High Cell R", kpis["max_cell_r"], "Ω", DANGER,  comment=kpis["max_cell_r_id"]), md=2, sm=4),
+        dbc.Col(kpi("Low Cell R",  kpis["min_cell_r"], "Ω", "#5DCAA5", comment=kpis["min_cell_r_id"]), md=2, sm=4),
     ]
 
     return (
         {"display": "block"},
         file_info,
         kpi_cols,
-        fig_pv_soc, fig_discharge, fig_cur, fig_temp,
+        fig_pv_soc, fig_discharge, fig_cur,
         fig_spread_t, fig_heatmap, fig_cell_r, fig_power,
+        fig_ah, fig_avg_temp, fig_delta, fig_r_lines,
     )
 
 
