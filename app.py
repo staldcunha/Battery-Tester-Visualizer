@@ -1,5 +1,8 @@
 import base64
 import io
+import os
+import pathlib
+import sys
 import pandas as pd
 import numpy as np
 import plotly.graph_objects as go
@@ -894,16 +897,74 @@ def export_pdf(_, store, vehicle_class, serial_number):
     )
 
     filename = f"{vehicle_class}_{serial_number.strip()}_{date_str}.pdf"
-    return dcc.send_bytes(pdf_bytes, filename), True
+
+    if getattr(sys, "frozen", False):
+        # Running as a PyInstaller exe — pywebview can't handle browser downloads,
+        # so save directly to the user's Downloads folder and open it.
+        out_path = pathlib.Path.home() / "Downloads" / filename
+        out_path.write_bytes(pdf_bytes)
+        os.startfile(str(out_path))
+        return dash.no_update, True
+    else:
+        return dcc.send_bytes(pdf_bytes, filename), True
 
 
 # ── run ──────────────────────────────────────────────────────────
 if __name__ == "__main__":
-    import webbrowser, threading, time
+    import threading
+    import tkinter as tk
+    import urllib.request
+    import webview
 
-    def open_browser():
-        time.sleep(1.2)
-        webbrowser.open("http://127.0.0.1:8050")
+    PORT = 8050
 
-    threading.Thread(target=open_browser, daemon=True).start()
-    app.run(debug=True, port=8050)
+    def run_server():
+        app.run(port=PORT, debug=False, use_reloader=False)
+
+    threading.Thread(target=run_server, daemon=True).start()
+
+    # ── Splash screen (runs entirely on main thread via after()) ──
+    splash = tk.Tk()
+    splash.title("Rokion Battery Tester")
+    splash.configure(bg="#151923")
+    splash.resizable(False, False)
+    sw, sh = splash.winfo_screenwidth(), splash.winfo_screenheight()
+    splash.geometry(f"360x160+{(sw-360)//2}+{(sh-160)//2}")
+    splash.overrideredirect(True)
+    tk.Label(splash, text="⚡ Rokion Battery Tester", fg="#e8eaf0", bg="#151923",
+             font=("Segoe UI", 16, "bold")).pack(expand=True, pady=(30, 6))
+    tk.Label(splash, text="Starting application…", fg="#8b92a5", bg="#151923",
+             font=("Segoe UI", 11)).pack()
+    progress = tk.Label(splash, text="●", fg="#378ADD", bg="#151923",
+                        font=("Segoe UI", 10))
+    progress.pack(pady=(6, 0))
+
+    dot_count = [0]
+    def tick():
+        dot_count[0] = (dot_count[0] % 4) + 1
+        progress.config(text="●" * dot_count[0])
+        splash.after(350, tick)
+    tick()
+
+    def poll_server():
+        """Check if Dash is up yet; when ready, close splash (main thread safe)."""
+        try:
+            urllib.request.urlopen(f"http://127.0.0.1:{PORT}", timeout=0.3)
+            splash.destroy()   # ends mainloop — main thread continues below
+        except Exception:
+            splash.after(300, poll_server)
+
+    splash.after(500, poll_server)
+    splash.mainloop()
+
+    # ── Main thread reaches here only after splash.destroy() ──────
+    # webview.start() MUST be on the main thread — this is correct.
+    webview.create_window(
+        title="Rokion Battery Tester Dashboard",
+        url=f"http://127.0.0.1:{PORT}",
+        width=1400,
+        height=900,
+        resizable=True,
+        min_size=(1024, 700),
+    )
+    webview.start()
