@@ -9,7 +9,7 @@ from dash import dcc, html, Input, Output, State
 import dash_bootstrap_components as dbc
 
 app = dash.Dash(__name__, external_stylesheets=[dbc.themes.DARKLY])
-app.title = "Rokion Battery Dashboard"
+app.title = "Rokion Battery Tester Dashboard"
 server = app.server
 
 # ── colours ──────────────────────────────────────────────────────
@@ -23,20 +23,22 @@ TEXT     = "#e8eaf0"
 TEXT_MUT = "#8b92a5"
 
 CELL_COLORS = [
-    "#378ADD","#3B6D11","#BA7517","#993556","#0F6E56","#D85A30",
-    "#534AB7","#185FA5","#639922","#A32D2D","#5DCAA5","#EF9F27",
-    "#4A1B0C","#0C447C","#27500A","#633806","#4B1528","#042C53",
-    "#173404","#412402","#501313","#26215C","#04342C","#711b13",
+    "#4A9EE8","#5CC840","#F5A623","#E85C8A","#40C8C8","#E87C30",
+    "#A07CDF","#60C4F0","#A8D840","#E85050","#5DCAA5","#F0C040",
+    "#CF5C9A","#50B0E8","#88CC40","#E8A030","#8060CF","#40D8E0",
+    "#E06060","#60E0A0","#F0A060","#7070D8","#B0D860","#E07090",
 ]
+
+RATED_AH = {"R100": 280, "R200": 280, "R300": 280, "R710": 280, "R400": 288}
 
 BASE_LAYOUT = dict(
     paper_bgcolor="rgba(0,0,0,0)",
     plot_bgcolor="rgba(0,0,0,0)",
-    font=dict(color=TEXT, size=11),
-    margin=dict(l=50, r=20, t=35, b=40),
+    font=dict(color=TEXT, size=23),
+    margin=dict(l=90, r=30, t=90, b=80),
     xaxis=dict(gridcolor="rgba(255,255,255,0.07)", showline=False, zeroline=False),
     yaxis=dict(gridcolor="rgba(255,255,255,0.07)", showline=False, zeroline=False),
-    legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(size=10)),
+    legend=dict(bgcolor="rgba(0,0,0,0)", font=dict(size=20)),
 )
 
 def apply_layout(fig, title, yrange=None, legend_override=None):
@@ -55,24 +57,24 @@ def apply_time_xaxis(fig):
 def card(children, **kwargs):
     return dbc.Card(
         children,
-        style={"background": BG_CARD, "border": "1px solid #2a3045", "borderRadius": "10px"},
+        style={"background": BG_CARD, "border": "1px solid #2a3045", "borderRadius": "10px", "padding": "10px"},
         **kwargs,
     )
 
 def kpi(label, value, unit="", color=ACCENT, comment=None):
     children = [
         html.P(label, style={
-            "fontSize": "11px", "color": TEXT_MUT, "marginBottom": "4px",
+            "fontSize": "23px", "color": TEXT_MUT, "marginBottom": "4px",
             "textTransform": "uppercase", "letterSpacing": "0.06em",
         }),
-        html.Span(value, style={"fontSize": "26px", "fontWeight": "600", "color": color}),
-        html.Span(f" {unit}", style={"fontSize": "13px", "color": TEXT_MUT}),
+        html.Span(value, style={"fontSize": "40px", "fontWeight": "600", "color": color}),
+        html.Span(f" {unit}", style={"fontSize": "25px", "color": TEXT_MUT}),
     ]
     if comment:
         children.append(html.P(comment, style={
-            "fontSize": "10px", "color": TEXT_MUT, "marginTop": "4px", "marginBottom": 0,
+            "fontSize": "22px", "color": TEXT_MUT, "marginTop": "4px", "marginBottom": 0,
         }))
-    return card(dbc.CardBody(children, style={"padding": "14px 16px"}))
+    return card(dbc.CardBody(children, style={"padding": "14px 16px"}), class_name="h-100")
 
 def parse_csv(contents):
     _, content_string = contents.split(",")
@@ -120,13 +122,28 @@ def build_figures(df):
     cell_ids = [c.replace("Cell Voltage ", "C") for c in cell_v_cols]
     cell_vals = [float(last[c]) for c in cell_v_cols]
 
-    cell_spread = df[cell_v_cols].max(axis=1) - df[cell_v_cols].min(axis=1)
+    # ── Fault detection ──────────────────────────────────────────────
+    CELL_V_MIN = 2.5
+    CELL_V_MAX = 3.65
 
-    row_max = df[cell_v_cols].loc[cell_spread.idxmax()]
+    cell_v_df = df[cell_v_cols].astype(float)
+    fault_mask = ~((cell_v_df >= CELL_V_MIN) & (cell_v_df <= CELL_V_MAX))
+    faulted_cells = fault_mask.any(axis=0)  # which cells had at least one bad reading
+    faulted_cell_names = [
+        col.replace("Cell Voltage ", "C")
+        for col in cell_v_cols
+        if faulted_cells[col]
+    ]
+
+    # ── Clean spread (healthy cells only) ────────────────────────────
+    cell_v_clean = cell_v_df.where(~fault_mask)  # NaN out the bad readings
+    cell_spread = cell_v_clean.max(axis=1) - cell_v_clean.min(axis=1)
+
+    row_max = cell_v_clean.loc[cell_spread.idxmax()]
     max_hi = row_max.idxmax().replace("Cell Voltage ", "C")
     max_lo = row_max.idxmin().replace("Cell Voltage ", "C")
 
-    row_min = df[cell_v_cols].loc[cell_spread.idxmin()]
+    row_min = cell_v_clean.loc[cell_spread.idxmin()]
     min_hi = row_min.idxmax().replace("Cell Voltage ", "C")
     min_lo = row_min.idxmin().replace("Cell Voltage ", "C")
 
@@ -157,6 +174,12 @@ def build_figures(df):
         "min_cell_r_id":    r_min_id,
         "samples":          f"{len(df):,}",
         "duration":         get_duration(df),
+        "faulted_cells":    ", ".join(faulted_cell_names) if faulted_cell_names else None,
+        "fault_count":      len(faulted_cell_names),
+        "max_cell_v":       f"{max(cell_vals):.4f}",
+        "max_cell_v_id":    cell_ids[cell_vals.index(max(cell_vals))],
+        "min_cell_v":       f"{min(cell_vals):.4f}",
+        "min_cell_v_id":    cell_ids[cell_vals.index(min(cell_vals))],
     }
 
     # 1. Pack Voltage + SOC over time (dual y-axis)
@@ -183,16 +206,6 @@ def build_figures(df):
     )
     apply_time_xaxis(fig_pv_soc)
 
-    # 2. Pack voltage vs SOC (discharge curve)
-    fig_discharge = go.Figure()
-    fig_discharge.add_trace(go.Scatter(
-        x=df["State of Charge"].iloc[idx], y=df["Pack Voltage"].iloc[idx],
-        mode="lines", line=dict(color=ACCENT, width=2), name="V vs SOC",
-    ))
-    apply_layout(fig_discharge, "Pack Voltage vs SOC (discharge curve)")
-    fig_discharge.update_xaxes(title_text="SOC (%)", range=[0, 105])
-    fig_discharge.update_yaxes(title_text="Pack Voltage (V)")
-
     # 3. Discharge current over time
     fig_cur = go.Figure()
     fig_cur.add_trace(go.Scatter(
@@ -212,10 +225,12 @@ def build_figures(df):
             name=col.replace("Cell Voltage ", "C"),
         ))
     apply_layout(fig_spread_t, "Cell voltages over time (V)", legend_override=dict(
-        bgcolor="rgba(0,0,0,0)", font=dict(size=9),
-        orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
+        bgcolor="rgba(30,35,48,0.75)", font=dict(size=20),
+        orientation="v", xanchor="left", x=1.02, yanchor="top", y=1.0,
+        bordercolor="rgba(255,255,255,0.08)", borderwidth=1,
     ))
     apply_time_xaxis(fig_spread_t)
+    fig_spread_t.update_layout(margin=dict(l=90, r=160, t=90, b=80))
 
     # 6. Per-cell voltage heatmap (end of test)
     fig_heatmap = go.Figure()
@@ -329,95 +344,364 @@ def build_figures(df):
     apply_time_xaxis(fig_r_lines)
     fig_r_lines.update_yaxes(title_text="Resistance (Ω)")
     fig_r_lines.update_layout(legend=dict(
-        bgcolor="rgba(0,0,0,0)", font=dict(size=9),
-        orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1,
-    ))
+        bgcolor="rgba(30,35,48,0.75)", font=dict(size=20),
+        orientation="v", xanchor="left", x=1.02, yanchor="top", y=1.0,
+        bordercolor="rgba(255,255,255,0.08)", borderwidth=1,
+    ), margin=dict(l=90, r=160, t=90, b=80))
 
-    return kpis, fig_pv_soc, fig_discharge, fig_cur, fig_spread_t, fig_heatmap, fig_cell_r, fig_power, fig_ah, fig_avg_temp, fig_delta, fig_r_lines
+    return kpis, fig_pv_soc, fig_cur, fig_spread_t, fig_heatmap, fig_cell_r, fig_power, fig_ah, fig_avg_temp, fig_delta, fig_r_lines
 
 
 # ── layout ───────────────────────────────────────────────────────
-CHART_H = 420
+CHART_H = 950
+
+UPLOAD_DEFAULT = html.Div([
+    html.Span("📂 ", style={"fontSize": "20px"}),
+    html.Span("Drag & drop CSV here, or ", style={"color": TEXT_MUT, "fontSize": "20px"}),
+    html.A("click to browse", style={"color": ACCENT, "cursor": "pointer", "fontSize": "20px"}),
+])
 
 app.layout = dbc.Container(fluid=True, style={"background": BG_PAGE, "minHeight": "100vh", "padding": "20px"}, children=[
 
     dbc.Row(dbc.Col(html.Div([
-        html.H4("⚡ Rokion Battery Dashboard",
+        html.H4("⚡ Rokion Battery Tester Dashboard",
                 style={"color": TEXT, "marginBottom": "2px", "fontWeight": "600"}),
         html.P("Upload a CSV exported from the Orion BMS2 software to analyze results.",
-               style={"color": TEXT_MUT, "fontSize": "13px", "margin": 0}),
+               style={"color": TEXT_MUT, "fontSize": "25px", "margin": 0}),
     ]), width=12), class_name="mb-3"),
 
     dbc.Row(dbc.Col(
         dcc.Upload(
             id="upload",
-            children=html.Div([
-                html.Span("📂 ", style={"fontSize": "20px"}),
-                html.Span("Drag & drop CSV here, or ", style={"color": TEXT_MUT}),
-                html.A("click to browse", style={"color": ACCENT, "cursor": "pointer"}),
-            ]),
+            children=UPLOAD_DEFAULT,
             style={
                 "width": "100%", "padding": "22px", "textAlign": "center",
                 "border": f"2px dashed {ACCENT}", "borderRadius": "10px",
                 "background": BG_CARD, "cursor": "pointer",
             },
             multiple=False,
-        ), width=12), class_name="mb-3"),
+        ), width=12,
+    ), class_name="mb-2"),
+
+    dbc.Row(dbc.Col([
+        html.P("Vehicle Class", style={
+            "fontSize": "23px", "color": TEXT_MUT, "marginTop": "24px", "marginBottom": "6px",
+            "textTransform": "uppercase", "letterSpacing": "0.06em",
+        }),
+        dbc.Select(
+            id="vehicle-class",
+            options=[{"label": m, "value": m} for m in RATED_AH],
+            placeholder="Select model...",
+            style={"fontSize": "26px", "background": BG_CARD, "color": TEXT, "border": "1px solid #2a3045"},
+        ),
+        html.P("Pack Serial Number", style={
+            "fontSize": "23px", "color": TEXT_MUT, "marginTop": "24px", "marginBottom": "6px",
+            "textTransform": "uppercase", "letterSpacing": "0.06em",
+        }),
+        dbc.Input(
+            id="serial-number",
+            type="text",
+            placeholder="Enter serial number...",
+            style={"fontSize": "26px", "background": BG_CARD, "color": TEXT, "border": "1px solid #2a3045"},
+        ),
+        html.Div(id="upload-status", style={"marginTop": "12px", "textAlign": "center"}),
+    ], md=4), justify="center", class_name="mb-3"),
 
     html.Div(id="error-msg", style={"color": DANGER, "marginBottom": "10px"}),
 
     html.Div(id="dashboard", style={"display": "none"}, children=[
 
-        html.Div(id="file-info", style={"color": TEXT_MUT, "fontSize": "12px", "marginBottom": "16px"}),
-
-        dbc.Row(id="kpi-row", class_name="mb-3 g-2"),
-
-        # Row A: Pack Voltage+SOC | Discharge curve
         dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-pv-soc",    config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-            dbc.Col(card(dcc.Graph(id="fig-discharge", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-        ], class_name="mb-3 g-2"),
+            dbc.Col(html.Div(id="file-info", style={"color": TEXT_MUT, "fontSize": "24px"}), style={"textAlign": "center"}),
+            dbc.Col(
+                dbc.Button("⬇ Export PDF", id="export-btn", size="sm", style={
+                    "background": BG_CARD, "border": f"1px solid {ACCENT}", "color": ACCENT,
+                    "fontSize": "24px", "fontWeight": "500", "float": "right",
+                }),
+                width="auto",
+            ),
+        ], class_name="mb-3 align-items-center"),
 
-        # Row B: Current | Power
-        dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-cur",   config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-            dbc.Col(card(dcc.Graph(id="fig-power", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-        ], class_name="mb-3 g-2"),
+        dbc.Row(dbc.Col(html.Div(id="capacity-result"), md={"size": 4, "offset": 4}), class_name="mb-3"),
 
-        # Row C: AH over time | Cell voltage delta
-        dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-ah",    config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-            dbc.Col(card(dcc.Graph(id="fig-delta", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-        ], class_name="mb-3 g-2"),
+        dbc.Row(id="kpi-row", class_name="mb-3 g-2 align-items-stretch"),
 
-        # Row D: Average temperature
-        dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-avg-temp", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-        ], class_name="mb-3 g-2"),
+        # ── Advanced Pack Metrics toggle ──────────────────────────────
+        dbc.Row(dbc.Col(
+            html.Button(
+                id="graphs-toggle",
+                n_clicks=0,
+                children=html.Div([
+                    html.Span("Advanced Pack Metrics", style={"fontWeight": "500", "letterSpacing": "0.04em"}),
+                    html.Span("▼", id="toggle-arrow", style={"float": "right", "fontSize": "25px"}),
+                ], style={"width": "100%"}),
+                style={
+                    "width": "100%", "padding": "10px 16px", "textAlign": "left",
+                    "background": BG_CARD, "color": TEXT, "border": "1px solid #2a3045",
+                    "borderRadius": "8px", "cursor": "pointer", "fontSize": "25px",
+                },
+            ), width=12,
+        ), class_name="mb-3"),
 
-        # Row E: Cell voltages over time (full width, taller for legend)
-        dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-spread-t", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
-        ], class_name="mb-3 g-2"),
+        dbc.Collapse(id="graphs-collapse", is_open=False, children=[
 
-        # Row F: Heatmap | Resistance bar
-        dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-heatmap", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-            dbc.Col(card(dcc.Graph(id="fig-cell-r",  config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
-        ], class_name="mb-3 g-2"),
+            # Row A: Cell voltages over time
+            dbc.Row([
+                dbc.Col(card(dcc.Graph(id="fig-spread-t", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            ], class_name="mb-3 g-2"),
 
-        # Row G: Cell resistance max/min lines (full width, taller for legend)
-        dbc.Row([
-            dbc.Col(card(dcc.Graph(id="fig-r-lines", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
-        ], class_name="mb-3 g-2"),
+            # Row B: Cell voltages delta
+            dbc.Row([
+                dbc.Col(card(dcc.Graph(id="fig-delta", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            ], class_name="mb-3 g-2"),
 
+            # Row C: Cell resistance max/min lines
+            dbc.Row([
+                dbc.Col(card(dcc.Graph(id="fig-r-lines", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            ], class_name="mb-3 g-2"),
+
+            # Row D: Average temperature
+            dbc.Row([
+                dbc.Col(card(dcc.Graph(id="fig-avg-temp", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            ], class_name="mb-3 g-2"),
+
+            # Row E: AH over time
+            dbc.Row([
+                dbc.Col(card(dcc.Graph(id="fig-ah", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            ], class_name="mb-3 g-2"),
+
+            # Row F: Pack Voltage+SOC
+            dbc.Row([
+                dbc.Col(card(dcc.Graph(id="fig-pv-soc", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=12),
+            ], class_name="mb-3 g-2"),
+
+            # Row G: Current | Power
+            dbc.Row([
+                dbc.Col(card(dcc.Graph(id="fig-cur",   config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
+                dbc.Col(card(dcc.Graph(id="fig-power", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
+            ], class_name="mb-3 g-2"),
+
+            # Row H: Heatmap | Resistance bar
+            dbc.Row([
+                dbc.Col(card(dcc.Graph(id="fig-heatmap", config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
+                dbc.Col(card(dcc.Graph(id="fig-cell-r",  config={"displayModeBar": False}, style={"height": f"{CHART_H}px"})), md=6),
+            ], class_name="mb-3 g-2"),
+
+        ]),
     ]),
-
     dcc.Store(id="store"),
+    dcc.Store(id="export-done"),
+    dcc.Download(id="pdf-download"),
+    dbc.Modal(
+        dbc.ModalBody(
+            html.Div([
+                dbc.Spinner(size="lg", color="primary"),
+                html.H5("Generating PDF Export...",
+                        style={"color": TEXT, "marginTop": "20px", "fontWeight": "600"}),
+                html.P("Rendering all graphs — please wait and do not close this window.",
+                       style={"color": TEXT_MUT, "fontSize": "24px", "marginBottom": 0}),
+            ], style={"textAlign": "center", "padding": "30px 20px"}),
+            style={"background": BG_CARD},
+        ),
+        id="export-modal",
+        is_open=False,
+        centered=True,
+        backdrop="static",
+        keyboard=False,
+    ),
 ])
 
 
+# ── PDF export helper — single page summary ──────────────────────
+def _build_pdf(kpis, figures, vehicle_class, serial_number, date_str,
+               passed, actual_ah, threshold, rated, filename_csv, test_start, test_end):
+    from reportlab.lib.pagesizes import A4, landscape
+    from reportlab.lib import colors as rc
+    from reportlab.pdfgen.canvas import Canvas
+    from reportlab.lib.utils import ImageReader
+
+    # ── Page setup ───────────────────────────────────────────────
+    PAGE   = landscape(A4)          # 841.89 × 595.28 pt
+    PW, PH = PAGE
+    M      = 8                      # page margin (pt)
+
+    # Section heights
+    H_HDR  = 38                     # header strip
+    H_KPI  = 36                     # KPI strip
+    GAP    = 4                      # gap between sections
+    H_CHRT = PH - M - H_HDR - GAP - H_KPI - GAP - M   # ~509 pt
+
+    # Chart grid: 3 columns × 4 rows  (~2.5:1 cell ratio — matches chart proportions)
+    NCOLS, NROWS = 3, 4
+    CGAP         = 4                # gap between chart cells
+    CW = (PW - 2*M - CGAP*(NCOLS-1)) / NCOLS   # ~273 pt per chart
+    CH = (H_CHRT - CGAP*(NROWS-1)) / NROWS      # ~121 pt per chart
+
+    # Y-baselines (reportlab: 0 = bottom)
+    y_chrt_bot = M
+    y_kpi_bot  = y_chrt_bot + H_CHRT + GAP
+    y_hdr_bot  = y_kpi_bot  + H_KPI  + GAP
+
+    # ── Colours ──────────────────────────────────────────────────
+    C_BG   = rc.HexColor("#151923")
+    C_CARD = rc.HexColor("#1e2330")
+    C_BORD = rc.HexColor("#2a3045")
+    C_TEXT = rc.HexColor("#e8eaf0")
+    C_MUT  = rc.HexColor("#8b92a5")
+    C_RES  = rc.HexColor("#4caf50") if passed else rc.HexColor("#ef5350")
+    C_RESBG= rc.HexColor("#1a3a1a") if passed else rc.HexColor("#3a1a1a")
+
+    # ── Render figure PNGs ───────────────────────────────────────
+    fig_images = []
+    for title, fig in figures.items():
+        fig_exp = go.Figure(fig)
+        fig_exp.update_layout(
+            paper_bgcolor="#1e2330",
+            plot_bgcolor="#1e2330",
+            font=dict(color="#e8eaf0", size=10),
+            title_text="",
+            margin=dict(l=45, r=10, t=10, b=35),
+            showlegend=False,
+        )
+        try:
+            img_bytes = fig_exp.to_image(format="png", width=600, height=240, scale=1)
+            fig_images.append((title, ImageReader(io.BytesIO(img_bytes))))
+        except Exception:
+            fig_images.append((title, None))
+
+    # ── Canvas helpers ───────────────────────────────────────────
+    buf = io.BytesIO()
+    c   = Canvas(buf, pagesize=PAGE)
+
+    def rect(x, y, w, h, fill, stroke=None, sw=0.5, r=0):
+        c.saveState()
+        c.setFillColor(fill)
+        if r:
+            c.roundRect(x, y, w, h, r, fill=1, stroke=0)
+        else:
+            c.rect(x, y, w, h, fill=1, stroke=0)
+        if stroke:
+            c.setStrokeColor(stroke)
+            c.setLineWidth(sw)
+            if r:
+                c.roundRect(x, y, w, h, r, fill=0, stroke=1)
+            else:
+                c.rect(x, y, w, h, fill=0, stroke=1)
+        c.restoreState()
+
+    def txt(x, y, s, size, color, bold=False, align="left"):
+        c.saveState()
+        c.setFillColor(color)
+        c.setFont("Helvetica-Bold" if bold else "Helvetica", size)
+        if align == "center":
+            c.drawCentredString(x, y, str(s))
+        elif align == "right":
+            c.drawRightString(x, y, str(s))
+        else:
+            c.drawString(x, y, str(s))
+        c.restoreState()
+
+    # ── Draw page ────────────────────────────────────────────────
+    # Background
+    rect(0, 0, PW, PH, C_BG)
+
+    # Header card
+    rect(M, y_hdr_bot, PW - 2*M, H_HDR, C_CARD, C_BORD, r=4)
+
+    # Pass/Fail badge (right side of header)
+    BW, BH = 108, H_HDR - 8
+    BX = PW - M - 8 - BW
+    BY = y_hdr_bot + 4
+    rect(BX, BY, BW, BH, C_RESBG, C_RES, sw=1.5, r=3)
+    txt(BX + BW/2, BY + BH*0.55, "PASS" if passed else "FAIL", 14, C_RES, bold=True, align="center")
+    txt(BX + BW/2, BY + BH*0.18, f"{actual_ah:.1f} / {threshold:.1f} Ah", 6.5, C_MUT, align="center")
+
+    # Header text
+    txt(M+10, y_hdr_bot + H_HDR*0.60, "Rokion Battery Tester Dashboard Report", 11, C_TEXT, bold=True)
+    info_line = (f"{vehicle_class}  ·  S/N: {serial_number}  ·  "
+                 f"{date_str}  ·  {test_start} → {test_end}  ·  "
+                 f"Duration: {kpis['duration']}  ·  {kpis['samples']} samples")
+    txt(M+10, y_hdr_bot + H_HDR*0.22, info_line, 7.5, C_MUT)
+
+    # KPI strip
+    rect(M, y_kpi_bot, PW - 2*M, H_KPI, C_CARD, C_BORD, r=4)
+    kpi_items = [
+        ("TOTAL AH",       kpis["total_ah"],        "Ah"),
+        ("PEAK CURRENT",   kpis["max_cur"],          "A"),
+        ("HIGH TEMP",      kpis["max_temp"],         "°C"),
+        ("LOW TEMP",       kpis["min_temp"],         "°C"),
+        ("PACK VOLTAGE",   kpis["v_range"],          "V"),
+        ("MAX SPREAD",     kpis["max_spread"],       "V"),
+        ("MIN SPREAD",     kpis["min_spread"],       "V"),
+        ("HIGH CELL R",    kpis["max_cell_r"],       "Ω"),
+        ("LOW CELL R",     kpis["min_cell_r"],       "Ω"),
+        ("HIGHEST CELL V", kpis["max_cell_v"],       "V"),
+        ("LOWEST CELL V",  kpis["min_cell_v"],       "V"),
+        ("FAULTED CELLS",  str(kpis["fault_count"]), ""),
+    ]
+    n_kpi  = len(kpi_items)
+    kpi_cw = (PW - 2*M) / n_kpi
+    for i, (lbl, val, unit) in enumerate(kpi_items):
+        kx = M + i*kpi_cw + kpi_cw/2
+        txt(kx, y_kpi_bot + H_KPI*0.64, lbl, 5, C_MUT, align="center")
+        txt(kx, y_kpi_bot + H_KPI*0.22, f"{val} {unit}".strip(), 8.5, C_TEXT, bold=True, align="center")
+        if i > 0:
+            c.saveState()
+            c.setStrokeColor(C_BORD)
+            c.setLineWidth(0.3)
+            c.line(M + i*kpi_cw, y_kpi_bot+4, M + i*kpi_cw, y_kpi_bot+H_KPI-4)
+            c.restoreState()
+
+    # Chart grid
+    for i, (title, img) in enumerate(fig_images):
+        col = i % NCOLS
+        row = i // NCOLS
+        cx  = M + col*(CW + CGAP)
+        cy  = y_chrt_bot + (NROWS-1-row)*(CH + CGAP)
+
+        rect(cx, cy, CW, CH, C_CARD, C_BORD, sw=0.3, r=3)
+        txt(cx+5, cy + CH - 10, title, 5.5, C_MUT)
+        if img:
+            c.drawImage(img, cx+1, cy+1, width=CW-2, height=CH-13,
+                        preserveAspectRatio=False, mask="auto")
+
+    c.save()
+    return buf.getvalue()
+
+
 # ── callbacks ────────────────────────────────────────────────────
+@app.callback(
+    Output("upload",        "children"),
+    Output("upload-status", "children"),
+    Input("store",          "data"),
+    Input("vehicle-class",  "value"),
+    Input("serial-number",  "value"),
+)
+def update_upload_status(store, vehicle_class, serial_number):
+    if store is None:
+        return UPLOAD_DEFAULT, None
+    filename = store.get("filename", "file")
+    upload_label = html.Div([
+        html.Span("✅ ", style={"fontSize": "30px"}),
+        html.Span(filename, style={"color": TEXT, "fontWeight": "500", "fontSize": "25px"}),
+        html.Br(),
+        html.Span("Click to replace", style={"color": TEXT_MUT, "fontSize": "23px"}),
+    ])
+    missing = []
+    if not vehicle_class:
+        missing.append("Vehicle Class")
+    if not serial_number or not serial_number.strip():
+        missing.append("Pack Serial Number")
+    if missing:
+        warning = html.Span(
+            f"⚠ Please enter the {' and '.join(missing)} to view results.",
+            style={"fontSize": "24px", "color": WARNING, "fontWeight": "500"},
+        )
+    else:
+        warning = None
+    return upload_label, warning
+
+
 @app.callback(
     Output("store",     "data"),
     Output("error-msg", "children"),
@@ -436,29 +720,31 @@ def store_data(contents, filename):
 
 
 @app.callback(
-    Output("dashboard",    "style"),
-    Output("file-info",    "children"),
-    Output("kpi-row",      "children"),
-    Output("fig-pv-soc",   "figure"),
-    Output("fig-discharge","figure"),
-    Output("fig-cur",      "figure"),
-    Output("fig-spread-t", "figure"),
-    Output("fig-heatmap",  "figure"),
-    Output("fig-cell-r",   "figure"),
-    Output("fig-power",    "figure"),
-    Output("fig-ah",       "figure"),
-    Output("fig-avg-temp", "figure"),
-    Output("fig-delta",    "figure"),
-    Output("fig-r-lines",  "figure"),
-    Input("store",         "data"),
+    Output("dashboard",        "style"),
+    Output("file-info",        "children"),
+    Output("capacity-result",  "children"),
+    Output("kpi-row",          "children"),
+    Output("fig-pv-soc",       "figure"),
+    Output("fig-cur",          "figure"),
+    Output("fig-spread-t",     "figure"),
+    Output("fig-heatmap",      "figure"),
+    Output("fig-cell-r",       "figure"),
+    Output("fig-power",        "figure"),
+    Output("fig-ah",           "figure"),
+    Output("fig-avg-temp",     "figure"),
+    Output("fig-delta",        "figure"),
+    Output("fig-r-lines",      "figure"),
+    Input("store",             "data"),
+    Input("vehicle-class",     "value"),
+    Input("serial-number",     "value"),
     prevent_initial_call=True,
 )
-def update_dashboard(store):
+def update_dashboard(store, vehicle_class, serial_number):
     empty = go.Figure()
     apply_layout(empty, "")
-    nothing = ({"display": "none"}, "", [], empty, empty, empty, empty, empty, empty, empty, empty, empty, empty, empty)
+    nothing = ({"display": "none"}, "", None, [], empty, empty, empty, empty, empty, empty, empty, empty, empty, empty)
 
-    if store is None:
+    if store is None or not vehicle_class or not serial_number or not serial_number.strip():
         return nothing
 
     try:
@@ -466,7 +752,7 @@ def update_dashboard(store):
     except Exception:
         return nothing
 
-    kpis, fig_pv_soc, fig_discharge, fig_cur, fig_spread_t, fig_heatmap, fig_cell_r, fig_power, fig_ah, fig_avg_temp, fig_delta, fig_r_lines = build_figures(df)
+    kpis, fig_pv_soc, fig_cur, fig_spread_t, fig_heatmap, fig_cell_r, fig_power, fig_ah, fig_avg_temp, fig_delta, fig_r_lines = build_figures(df)
 
     file_info = [
         html.Span(f"📄 {store['filename']}", style={"marginRight": "20px"}),
@@ -484,16 +770,131 @@ def update_dashboard(store):
         dbc.Col(kpi("Min Cell Spread", kpis["min_spread"], "V", ACCENT, comment=kpis["min_spread_cells"]), md=2, sm=4),
         dbc.Col(kpi("High Cell R", kpis["max_cell_r"], "Ω", DANGER,  comment=kpis["max_cell_r_id"]), md=2, sm=4),
         dbc.Col(kpi("Low Cell R",  kpis["min_cell_r"], "Ω", "#5DCAA5", comment=kpis["min_cell_r_id"]), md=2, sm=4),
+        dbc.Col(kpi("Highest Cell V", kpis["max_cell_v"], "V", DANGER,    comment=kpis["max_cell_v_id"]), md=2, sm=4),
+        dbc.Col(kpi("Lowest Cell V",  kpis["min_cell_v"], "V", "#5DCAA5", comment=kpis["min_cell_v_id"]), md=2, sm=4),
+        dbc.Col(kpi("Faulted Cells",str(kpis["fault_count"]),"",DANGER if kpis["fault_count"] > 0 else SUCCESS,comment=kpis["faulted_cells"] or "All cells nominal",), md=2, sm=4),
     ]
+
+    # ── Capacity pass/fail card ───────────────────────────────────────
+    if vehicle_class and vehicle_class in RATED_AH:
+        rated      = RATED_AH[vehicle_class]
+        threshold  = rated * 0.95
+        actual     = float(kpis["total_ah"])
+        passed     = actual >= threshold
+        result_color  = "#2e7d32" if passed else "#b71c1c"
+        result_border = "#4caf50" if passed else "#ef5350"
+        result_label  = "PASS" if passed else "FAIL"
+        capacity_card = dbc.Card(dbc.CardBody([
+            html.P(f"{vehicle_class} — Capacity Test", style={
+                "fontSize": "23px", "color": TEXT_MUT, "marginBottom": "6px",
+                "textTransform": "uppercase", "letterSpacing": "0.06em", "textAlign": "center",
+            }),
+            html.Div(result_label, style={
+                "fontSize": "58px", "fontWeight": "700", "color": result_color,
+                "textAlign": "center", "letterSpacing": "0.05em",
+            }),
+            html.P(
+                f"{actual:.1f} Ah  ·  ≥ {threshold:.1f} Ah required  (95% of {rated} Ah)",
+                style={"fontSize": "23px", "color": TEXT_MUT, "textAlign": "center", "marginTop": "4px", "marginBottom": 0},
+            ),
+        ], style={"padding": "16px 20px"}),
+        style={"background": BG_CARD, "border": f"2px solid {result_border}", "borderRadius": "10px"})
+    else:
+        capacity_card = None
 
     return (
         {"display": "block"},
         file_info,
+        capacity_card,
         kpi_cols,
-        fig_pv_soc, fig_discharge, fig_cur,
+        fig_pv_soc, fig_cur,
         fig_spread_t, fig_heatmap, fig_cell_r, fig_power,
         fig_ah, fig_avg_temp, fig_delta, fig_r_lines,
     )
+
+
+@app.callback(
+    Output("graphs-collapse", "is_open"),
+    Output("toggle-arrow",    "children"),
+    Input("graphs-toggle",    "n_clicks"),
+    State("graphs-collapse",  "is_open"),
+    prevent_initial_call=True,
+)
+def toggle_graphs(_, is_open):
+    opened = not is_open
+    return opened, "▲" if opened else "▼"
+
+
+# Opens modal instantly in the browser on button click (no server round-trip)
+app.clientside_callback(
+    "function(n) { return n ? true : false; }",
+    Output("export-modal", "is_open"),
+    Input("export-btn",    "n_clicks"),
+    prevent_initial_call=True,
+)
+
+# Closes modal once server signals done — different input means different allow_duplicate fingerprint
+@app.callback(
+    Output("export-modal", "is_open", allow_duplicate=True),
+    Input("export-done",   "data"),
+    prevent_initial_call=True,
+)
+def close_export_modal(_):
+    return False
+
+
+@app.callback(
+    Output("pdf-download",  "data"),
+    Output("export-done",   "data"),
+    Input("export-btn",     "n_clicks"),
+    State("store",          "data"),
+    State("vehicle-class",  "value"),
+    State("serial-number",  "value"),
+    prevent_initial_call=True,
+)
+def export_pdf(_, store, vehicle_class, serial_number):
+    if store is None or not vehicle_class or not serial_number:
+        return None, dash.no_update
+
+    df = parse_csv(store["csv"])
+    kpis, fig_pv_soc, fig_cur, fig_spread_t, fig_heatmap, fig_cell_r, \
+        fig_power, fig_ah, fig_avg_temp, fig_delta, fig_r_lines = build_figures(df)
+
+    t0 = pd.to_datetime(df["Time"].iloc[0], format="%a %b %d %H:%M:%S CST %Y", errors="coerce")
+    t1 = pd.to_datetime(df["Time"].iloc[-1], format="%a %b %d %H:%M:%S CST %Y", errors="coerce")
+    date_str   = t0.strftime("%Y-%m-%d") if not pd.isna(t0) else "unknown"
+    test_start = t0.strftime("%H:%M:%S")  if not pd.isna(t0) else "—"
+    test_end   = t1.strftime("%H:%M:%S")  if not pd.isna(t1) else "—"
+
+    rated     = RATED_AH[vehicle_class]
+    threshold = rated * 0.95
+    actual_ah = float(kpis["total_ah"])
+    passed    = actual_ah >= threshold
+
+    figures = {
+        "Cell Voltages Over Time (V)":             fig_spread_t,
+        "Cell Voltage Delta — High vs Low (V)":    fig_delta,
+        "Cell Resistance — Max & Min Over Time (Ω)": fig_r_lines,
+        "Average Temperature Over Time (°C)":      fig_avg_temp,
+        "Amp-Hours (Ah) Over Time":                fig_ah,
+        "Pack Voltage & SOC Over Time":            fig_pv_soc,
+        "Discharge Current (A)":                   fig_cur,
+        "Power Output Over Time (W)":              fig_power,
+        "Cell Balance — Per-Cell Voltage (End of Test)": fig_heatmap,
+        "Cell Resistance — End of Test (Ω)":       fig_cell_r,
+    }
+
+    pdf_bytes = _build_pdf(
+        kpis=kpis, figures=figures,
+        vehicle_class=vehicle_class, serial_number=serial_number.strip(),
+        date_str=date_str, passed=passed, actual_ah=actual_ah,
+        threshold=threshold, rated=rated,
+        filename_csv=store.get("filename", ""),
+        test_start=test_start, test_end=test_end,
+    )
+
+    filename = f"{vehicle_class}_{serial_number.strip()}_{date_str}.pdf"
+    return dcc.send_bytes(pdf_bytes, filename), True
 
 
 # ── run ──────────────────────────────────────────────────────────
