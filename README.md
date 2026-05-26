@@ -1,95 +1,144 @@
-# Orion BMS2 Battery Dashboard
+# Rokion Battery Tester Dashboard
 
-Interactive battery test dashboard built with Python + Dash.
-Drop in a CSV exported from the Orion BMS2 software and get instant charts.
+A desktop application for analyzing battery test data exported from the **Orion BMS2** software. Upload a CSV file, select the vehicle class and pack serial number, and instantly view a full set of diagnostics, KPIs, and charts — with one-click PDF export.
 
 ---
 
-## What it shows
+## Features
 
-| Chart | Description |
+### Data Input
+- Drag-and-drop (or click-to-browse) CSV upload from Orion BMS2
+- Filename displayed inside the upload card after a file is attached
+- **Vehicle Class** selector (R100, R200, R300, R710, R400) and **Pack Serial Number** text field required before any results are shown
+- Warning shown below the serial number field if either input is missing
+
+### Pass / Fail Capacity Card
+- Automatically calculates whether the pack meets **95% of rated capacity**
+- Rated Ah by model: R100 / R200 / R300 / R710 = 280 Ah, R400 = 288 Ah
+- Displays a large **PASS** (green) or **FAIL** (red) result with actual vs required Ah
+
+### KPI Cards
+All cards are equal height and displayed in a uniform grid:
+
+| KPI | Description |
 |---|---|
-| KPI cards | SOC range, total Ah, peak current, temperatures, pack voltage range |
-| State of charge | SOC % over time |
-| Amp-hours discharged | Coulomb-counted Ah integrated from pack current |
-| Pack voltage | Full-pack voltage over time |
-| Pack current | Charge / discharge current profile |
-| Temperature | High & low temp sensor over time |
-| Cell voltages over time | All monitored cells on one chart (click legend to isolate) |
-| Cell voltages — end of test | Bar chart coloured by deviation from mean |
-| Cell resistance — end of test | Internal resistance per cell (if present in CSV) |
-| Cell voltage spread | Max−min per cell over the whole test (flags imbalance) |
+| Total Ah | Cumulative amp-hours discharged |
+| Peak Current | Maximum pack current (A) |
+| High Temperature | Maximum recorded temperature (°C) |
+| Low Temperature | Minimum recorded temperature (°C) |
+| Pack Voltage | Min–Max voltage range (V) |
+| Max Cell Spread | Largest cell voltage delta + which cells |
+| Min Cell Spread | Smallest cell voltage delta + which cells |
+| High Cell R | Highest cell internal resistance (Ω) + cell ID |
+| Low Cell R | Lowest cell internal resistance (Ω) + cell ID |
+| Highest Cell V | Highest individual cell voltage at end of test (V) |
+| Lowest Cell V | Lowest individual cell voltage at end of test (V) |
+| Faulted Cells | Count of cells that went outside 2.5–3.65 V |
+
+### Advanced Pack Metrics (collapsible)
+Click the **Advanced Pack Metrics** button to expand/collapse a full set of interactive charts:
+
+1. **Cell Voltages over time (V)** — per-cell line chart with colour-coded traces and side legend
+2. **Cell Voltage Delta (High – Low) over time (V)** — spread between healthiest cells
+3. **Cell Resistance — Max & Min over time (Ω)** — per-cell resistance traces with Max/Min highlights
+4. **Average Temperature over time (°C)** — High, Low, and Average temperature traces
+5. **Amp-Hours (Ah) over time** — cumulative energy delivered
+6. **Pack Voltage & SOC over time** — dual-axis chart (voltage + state of charge %)
+7. **Discharge Current (A)** — current draw over time
+8. **Power Output over time (W)** — V × I over time
+9. **Cell Balance — per-cell voltage (end of test)** — heatmap of all cell voltages at test end
+10. **Cell Resistance — end of test (Ω)** — bar chart with mean reference line, colour-coded by deviation
+
+### PDF Export
+- Click **Export PDF** in the top-right of the results area
+- A progress dialog appears while the export renders (do not close the window)
+- Generates a **single-page landscape A4 PDF** containing:
+  - Header: vehicle class, serial number, test date/time, duration, sample count
+  - Pass/Fail badge with actual vs required Ah
+  - Full-width KPI strip
+  - 3 × 4 chart grid (all 10 graphs)
+- **Desktop app (exe):** PDF saved to your `Downloads` folder and opened automatically
+- **Python script:** PDF downloads via the browser
 
 ---
 
-## Running from source (development)
+## Running from Source
 
-### 1. Install Python 3.11+
-Download from https://www.python.org/downloads/ — tick "Add Python to PATH" during install.
+### Requirements
 
-### 2. Install dependencies
-Open a terminal in this folder and run:
+Python **3.12** and the following packages:
 
 ```
-pip install -r requirements.txt
+pip install dash dash-bootstrap-components plotly pandas numpy kaleido reportlab pywebview
 ```
 
-### 3. Run the app
-```
+### Start the app
+
+```bash
 python app.py
 ```
 
-Your browser will open automatically at http://127.0.0.1:8050
+A splash screen appears while the server starts, then the dashboard opens in a native desktop window — no browser required.
 
 ---
 
-## Building a standalone .exe (no Python needed on tester's machine)
+## Standalone Executable
 
-### 1. Install PyInstaller
-```
-pip install pyinstaller
-```
+A pre-built Windows executable is in:
 
-### 2. Build
 ```
-pyinstaller battery_dashboard.spec
+dist/RokionBatteryDashboard/RokionBatteryDashboard.exe
 ```
 
-The finished executable will be at:
-```
-dist\BatteryDashboard.exe
-```
+- Double-click `RokionBatteryDashboard.exe` to launch
+- The `_internal/` folder **must remain next to the `.exe`**
+- No Python installation required on the target machine
+- Requires **Windows 10/11** with the Microsoft Edge WebView2 runtime (pre-installed on Windows 11)
 
-Copy that single file to any Windows machine — no Python install required.
-Double-click it, wait ~5 seconds for the browser to open, then drop in a CSV.
+To rebuild after code changes:
 
-### Notes
-- First launch takes a few seconds while the bundled Python runtime extracts itself
-- Windows Defender / antivirus may flag a new unsigned .exe — you can right-click → Properties → Unblock, or sign the exe with a code-signing certificate
-- The console window is hidden by default. Change `console=False` to `console=True` in the .spec file if you need to debug a crash
+```bash
+python -m PyInstaller --noconfirm RokionDashboard.spec
+```
 
 ---
 
-## CSV format
+## CSV Format
 
-The app expects the standard Orion BMS2 CSV export with these columns (plus optional ones):
+The dashboard expects a CSV exported from **Orion BMS2** with at least the following columns:
 
-| Column | Required |
+| Column | Description |
 |---|---|
-| Time | ✅ |
-| State of Charge | ✅ |
-| Pack Voltage | ✅ |
-| Pack Current | ✅ (for Ah integration) |
-| High Temperature | ✅ |
-| Low Temperature | ✅ |
-| Cell Voltage N | optional (as many as present) |
-| Cell Resistance N | optional |
-| Open Cell Voltage N | optional (ignored by dashboard) |
+| `Time` | Timestamp — `Www Mmm DD HH:MM:SS CST YYYY` |
+| `Pack Voltage` | Total pack voltage (V) |
+| `Pack Current` | Pack current (A) |
+| `State of Charge` | SOC (%) |
+| `High Temperature` | Highest cell temperature (°C) |
+| `Low Temperature` | Lowest cell temperature (°C) |
+| `Cell Voltage N` | Per-cell voltage columns (one per cell) |
+| `Cell Resistance N` | Per-cell resistance columns (optional) |
 
 ---
 
-## Customising
+## Tech Stack
 
-- **Colours**: edit the palette constants at the top of `app.py`
-- **Add a chart**: add a new `go.Figure` in `build_figures()` and a new `dcc.Graph` + callback output in the layout
-- **Company logo / branding**: add an `html.Img` in the header row
+| Component | Library |
+|---|---|
+| UI framework | [Dash](https://dash.plotly.com/) 4.x + [dash-bootstrap-components](https://dash-bootstrap-components.opensource.faculty.ai/) (DARKLY theme) |
+| Charts | [Plotly](https://plotly.com/python/) graph_objects |
+| Data processing | pandas, numpy |
+| PDF generation | reportlab (Canvas) + kaleido (figure PNG rendering) |
+| Desktop window | [pywebview](https://pywebview.flowrl.com/) (Edge WebView2) + tkinter splash screen |
+| Packaging | PyInstaller 6.x |
+
+---
+
+## Rated Capacity Reference
+
+| Vehicle Class | Rated Ah | Pass Threshold (95%) |
+|---|---|---|
+| R100 | 280 Ah | 266.0 Ah |
+| R200 | 280 Ah | 266.0 Ah |
+| R300 | 280 Ah | 266.0 Ah |
+| R710 | 280 Ah | 266.0 Ah |
+| R400 | 288 Ah | 273.6 Ah |
