@@ -1,5 +1,8 @@
 # Rokion Battery Tester Dashboard
 
+**Version:** 1.0.0-beta  
+**Author:** Stalin D'Cunha
+
 A desktop application for analyzing battery test data exported from the **Orion BMS2** software. Upload a CSV file, select the vehicle class and pack serial number, and instantly view a full set of diagnostics, KPIs, and charts — with one-click PDF export.
 
 ---

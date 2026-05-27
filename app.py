@@ -15,6 +15,10 @@ app = dash.Dash(__name__, external_stylesheets=[dbc.themes.DARKLY])
 app.title = "Rokion Battery Tester Dashboard"
 server = app.server
 
+# ── metadata ─────────────────────────────────────────────────────
+VERSION = "1.0.0-beta"
+AUTHOR  = "Stalin D'Cunha"
+
 # ── colours ──────────────────────────────────────────────────────
 ACCENT   = "#378ADD"
 SUCCESS  = "#3B6D11"
@@ -82,9 +86,14 @@ def kpi(label, value, unit="", color=ACCENT, comment=None):
 def parse_csv(contents):
     _, content_string = contents.split(",")
     decoded = base64.b64decode(content_string)
-    df = pd.read_csv(io.StringIO(decoded.decode("utf-8")))
-    df.columns = df.columns.str.strip()
-    return df
+    for enc in ("utf-8", "cp1252", "latin-1"):
+        try:
+            df = pd.read_csv(io.StringIO(decoded.decode(enc)))
+            df.columns = df.columns.str.strip()
+            return df
+        except (UnicodeDecodeError, Exception):
+            continue
+    raise ValueError("Could not decode CSV — unsupported file encoding.")
 
 def compute_ah(df):
     df = df.copy()
@@ -371,6 +380,9 @@ app.layout = dbc.Container(fluid=True, style={"background": BG_PAGE, "minHeight"
                 style={"color": TEXT, "marginBottom": "2px", "fontWeight": "600"}),
         html.P("Upload a CSV exported from the Orion BMS2 software to analyze results.",
                style={"color": TEXT_MUT, "fontSize": "25px", "margin": 0}),
+        html.P(f"v{VERSION}  ·  {AUTHOR}",
+               style={"color": TEXT_MUT, "fontSize": "11px", "margin": 0, "marginTop": "6px",
+                      "letterSpacing": "0.04em"}),
     ]), width=12), class_name="mb-3"),
 
     dbc.Row(dbc.Col(
@@ -515,6 +527,124 @@ app.layout = dbc.Container(fluid=True, style={"background": BG_PAGE, "minHeight"
 ])
 
 
+# ── Matplotlib-based figure renderer (no kaleido / no Chromium) ──
+def _render_fig_png(fig, width=600, height=240):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.dates as mdates
+    import numpy as np
+
+    BG, GRID, TICK = "#1e2330", "#2a3045", "#8b92a5"
+    FALLBACK = "#378ADD"
+
+    def parse_color(c):
+        if isinstance(c, str) and c.startswith("rgba("):
+            r, g, b, a = [float(v) for v in c[5:-1].split(",")]
+            return (r/255, g/255, b/255, a)
+        return c
+
+    def safe_arr(v, dtype=float):
+        if v is None:
+            return np.array([])
+        return np.asarray(v, dtype=dtype)
+
+    # Access trace objects directly — avoids Plotly's binary JSON serialisation
+    traces = fig.data
+    has_y2 = any(getattr(t, "yaxis", None) == "y2" for t in traces)
+
+    dpi = 100
+    mfig, ax1 = plt.subplots(figsize=(width/dpi, height/dpi), dpi=dpi)
+    mfig.patch.set_facecolor(BG)
+    ax2 = ax1.twinx() if has_y2 else None
+
+    for ax in ([ax1, ax2] if ax2 else [ax1]):
+        ax.set_facecolor(BG)
+        ax.tick_params(colors=TICK, labelsize=6)
+        for spine in ax.spines.values():
+            spine.set_color(GRID)
+        ax.grid(True, color=GRID, linewidth=0.4, alpha=0.7)
+
+    is_datetime_x = False
+
+    for trace in traces:
+        yaxis  = getattr(trace, "yaxis", None)
+        target = ax2 if (ax2 and yaxis == "y2") else ax1
+        ttype  = trace.type
+
+        if ttype == "scatter":
+            x_raw = trace.x
+            y_raw = trace.y
+            if x_raw is None or len(x_raw) == 0:
+                continue
+            x = list(x_raw)
+            y = safe_arr(y_raw).tolist()
+
+            # numpy.datetime64 / pandas Timestamp → matplotlib handles both natively
+            if hasattr(x[0], "year") or isinstance(x[0], np.datetime64):
+                is_datetime_x = True
+
+            line  = trace.line or {}
+            color = (getattr(line, "color", None)) or FALLBACK
+            dash  = getattr(line, "dash", None)
+            ls    = "--" if dash else "-"
+            lw    = min(float(getattr(line, "width", None) or 1.5), 2.0) / 1.5
+            try:
+                target.plot(x, y, color=color, linewidth=lw, linestyle=ls)
+                if getattr(trace, "fill", None) == "tozeroy":
+                    target.fill_between(x, y, alpha=0.15, color=parse_color(color))
+            except Exception:
+                pass
+
+        elif ttype == "bar":
+            x_raw  = trace.x
+            y_raw  = trace.y
+            x_list = list(x_raw) if x_raw is not None else []
+            y_list = safe_arr(y_raw).tolist()
+            marker = trace.marker
+            colors = (getattr(marker, "color", None) if marker else None) or FALLBACK
+            xi     = range(len(x_list))
+            try:
+                target.bar(xi, y_list, color=colors, width=0.7)
+                step = max(1, len(x_list) // 8)
+                target.set_xticks(list(xi)[::step])
+                target.set_xticklabels(x_list[::step], rotation=45, ha="right", fontsize=5)
+            except Exception:
+                pass
+
+        elif ttype == "heatmap":
+            z_raw  = trace.z
+            x_raw  = trace.x
+            z      = np.asarray(z_raw) if z_raw is not None else np.array([[]])
+            x_list = list(x_raw) if x_raw is not None else []
+            zmin   = trace.zmin
+            zmax   = trace.zmax
+            try:
+                target.imshow(z, aspect="auto", cmap="RdYlGn", vmin=zmin, vmax=zmax)
+                target.set_yticks([])
+                if x_list:
+                    step = max(1, len(x_list) // 10)
+                    target.set_xticks(range(0, len(x_list), step))
+                    target.set_xticklabels(x_list[::step], rotation=45, ha="right", fontsize=5)
+            except Exception:
+                pass
+
+    if is_datetime_x:
+        try:
+            ax1.xaxis.set_major_formatter(mdates.DateFormatter("%H:%M"))
+            ax1.xaxis.set_major_locator(mdates.AutoDateLocator(minticks=4, maxticks=8))
+            plt.setp(ax1.get_xticklabels(), rotation=35, ha="right", fontsize=6)
+        except Exception:
+            pass
+
+    mfig.tight_layout(pad=0.3)
+    buf = io.BytesIO()
+    mfig.savefig(buf, format="png", facecolor=BG, dpi=dpi)
+    plt.close(mfig)
+    buf.seek(0)
+    return buf.read()
+
+
 # ── PDF export helper — single page summary ──────────────────────
 def _build_pdf(kpis, figures, vehicle_class, serial_number, date_str,
                passed, actual_ah, threshold, rated, filename_csv, test_start, test_end):
@@ -554,20 +684,11 @@ def _build_pdf(kpis, figures, vehicle_class, serial_number, date_str,
     C_RES  = rc.HexColor("#4caf50") if passed else rc.HexColor("#ef5350")
     C_RESBG= rc.HexColor("#1a3a1a") if passed else rc.HexColor("#3a1a1a")
 
-    # ── Render figure PNGs ───────────────────────────────────────
+    # ── Render figure PNGs via matplotlib (no kaleido / no Chromium) ─
     fig_images = []
     for title, fig in figures.items():
-        fig_exp = go.Figure(fig)
-        fig_exp.update_layout(
-            paper_bgcolor="#1e2330",
-            plot_bgcolor="#1e2330",
-            font=dict(color="#e8eaf0", size=10),
-            title_text="",
-            margin=dict(l=45, r=10, t=10, b=35),
-            showlegend=False,
-        )
         try:
-            img_bytes = fig_exp.to_image(format="png", width=600, height=240, scale=1)
+            img_bytes = _render_fig_png(fig, width=600, height=240)
             fig_images.append((title, ImageReader(io.BytesIO(img_bytes))))
         except Exception:
             fig_images.append((title, None))
