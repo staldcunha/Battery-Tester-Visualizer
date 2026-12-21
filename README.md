@@ -27,30 +27,30 @@ All cards are equal height and displayed in a uniform grid:
 |---|---|
 | Total Ah | Cumulative amp-hours discharged |
 | Peak Current | Maximum pack current (A) |
-| High Temperature | Maximum recorded temperature (°C) |
-| Low Temperature | Minimum recorded temperature (°C) |
+| RMS Current | Time-weighted root-mean-square pack current (A) |
+| Temperature | Min–Max temperature range (°C) |
 | Pack Voltage | Min–Max voltage range (V) |
-| Max Cell Spread | Largest cell voltage delta + which cells |
-| Min Cell Spread | Smallest cell voltage delta + which cells |
+| Max Cell Delta | Largest cell voltage delta + which cells |
+| Min Cell Delta | Smallest cell voltage delta + which cells |
 | High Cell R | Highest cell internal resistance (Ω) + cell ID |
 | Low Cell R | Lowest cell internal resistance (Ω) + cell ID |
-| Highest Cell V | Highest individual cell voltage at end of test (V) |
-| Lowest Cell V | Lowest individual cell voltage at end of test (V) |
+| Highest Cell V | Highest individual cell voltage across the whole test (V) + cell ID, excluding faulted readings |
+| Lowest Cell V | Lowest individual cell voltage across the whole test (V) + cell ID, excluding faulted readings |
 | Faulted Cells | Count of cells that went outside 2.5–3.65 V |
 
 ### Advanced Pack Metrics (collapsible)
 Click the **Advanced Pack Metrics** button to expand/collapse a full set of interactive charts:
 
 1. **Cell Voltages over time (V)** — per-cell line chart with colour-coded traces and side legend
-2. **Cell Voltage Delta (High – Low) over time (V)** — spread between healthiest cells
+2. **Cell Voltage Delta (High – Low) over time (V)** — delta between healthiest cells
 3. **Cell Resistance — Max & Min over time (Ω)** — per-cell resistance traces with Max/Min highlights
 4. **Average Temperature over time (°C)** — High, Low, and Average temperature traces
 5. **Amp-Hours (Ah) over time** — cumulative energy delivered
 6. **Pack Voltage & SOC over time** — dual-axis chart (voltage + state of charge %)
 7. **Discharge Current (A)** — current draw over time
 8. **Power Output over time (W)** — V × I over time
-9. **Cell Balance — per-cell voltage (end of test)** — heatmap of all cell voltages at test end
-10. **Cell Resistance — end of test (Ω)** — bar chart with mean reference line, colour-coded by deviation
+9. **Cell Balance — per-cell voltage (beginning / middle / end)** — side-by-side heatmap columns of every cell's voltage at the start, time midpoint, and end of the test (faulted readings flagged with ⚠)
+10. **Cell Resistance — end of test (Ω)** — heatmap column of every cell's resistance at test end, matching the Cell Balance style (green = lowest, red = highest; mean shown in the header)
 
 ### PDF Export
 - Click **Export PDF** in the top-right of the results area
@@ -60,8 +60,8 @@ Click the **Advanced Pack Metrics** button to expand/collapse a full set of inte
   - Pass/Fail badge with actual vs required Ah
   - Full-width KPI strip
   - 3 × 4 chart grid (all 10 graphs)
-- **Desktop app (exe):** PDF saved to your `Downloads` folder and opened automatically
-- **Python script:** PDF downloads via the browser
+- **Desktop window (exe or `python app.py`):** PDF saved to your `Downloads` folder and opened automatically (an existing file of the same name gets a ` (1)` suffix rather than being overwritten)
+- **Served to a regular browser:** PDF downloads via the browser
 
 ---
 

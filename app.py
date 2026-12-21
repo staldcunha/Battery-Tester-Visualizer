@@ -38,8 +38,12 @@ CELL_COLORS = [
 
 RATED_AH = {"R100": 280, "R200": 280, "R300": 280, "R710": 280, "R400": 288}
 
+# Set True by the __main__ launcher when the app is shown in a pywebview window
+# (script or exe). pywebview drops browser downloads, so exports are written to disk.
+DESKTOP_WINDOW = False
+
 BASE_LAYOUT = dict(
-    paper_bgcolor="rgba(0,0,0,0)",
+    paper_bgcolor="rgba(0,0,0,0)",        
     plot_bgcolor="rgba(0,0,0,0)",
     font=dict(color=TEXT, size=23),
     margin=dict(l=90, r=30, t=90, b=80),
@@ -57,7 +61,10 @@ def apply_layout(fig, title, yrange=None, legend_override=None):
     return fig
 
 def apply_time_xaxis(fig):
-    fig.update_xaxes(nticks=8, tickangle=-35, tickformat="%H:%M:%S")
+    # x values are elapsed time anchored at 1970-01-01 00:00:00 (see elapsed_time)
+    fig.update_xaxes(nticks=8, tickangle=-35, tickformat="%H:%M:%S", hoverformat="%H:%M:%S",
+                     tick0="1970-01-01 00:00:00", ticklabeloverflow="allow",
+                     title_text="Elapsed time (h:m:s)", title_font=dict(size=20), automargin=True)
     return fig
 
 # ── helpers ──────────────────────────────────────────────────────
@@ -105,6 +112,11 @@ def compute_ah(df):
 def time_labels(df):
     return pd.to_datetime(df["Time"], format="%a %b %d %H:%M:%S CST %Y", errors="coerce")
 
+def elapsed_time(t):
+    """Time since the first reading, as datetimes anchored at 00:00:00 so Plotly's
+    %H:%M:%S tick format reads as elapsed h:m:s (valid for tests under 24 h)."""
+    return pd.Timestamp(0) + (t - t.min())
+
 def downsample(series, n=300):
     if len(series) <= n:
         return series
@@ -122,17 +134,57 @@ def get_duration(df):
         return "—"
 
 # ── figure builders ───────────────────────────────────────────────
+def cell_column_heatmap(title, cell_ids, columns, unit, fmt, pad=None, reverse=False):
+    """Side-by-side heatmap columns, one per snapshot, cells running down the y-axis.
+
+    columns: list of (header, vals, clean) — `clean` has NaN where a reading is
+    faulted; those cells are left uncoloured, flagged with ⚠, and ignored when
+    setting that column's colour scale. reverse=True makes high values red.
+    """
+    fig = make_subplots(rows=1, cols=len(columns), shared_yaxes=True,
+                        horizontal_spacing=0.03, subplot_titles=[c[0] for c in columns])
+    for col, (header, vals, clean) in enumerate(columns, start=1):
+        vals, clean = np.asarray(vals, dtype=float), np.asarray(clean, dtype=float)
+        faulty = ~np.isfinite(clean)
+        labels = [
+            "—" if not np.isfinite(v) else (f"⚠ {v:{fmt}} {unit}" if bad else f"{v:{fmt}} {unit}")
+            for v, bad in zip(vals, faulty)
+        ]
+        scale = clean if not faulty.all() else vals
+        lo, hi = np.nanmin(scale), np.nanmax(scale)
+        p = pad if pad is not None else max((hi - lo) * 0.05, 1e-9)
+        name = header.split("<br>")[0]
+        fig.add_trace(go.Heatmap(
+            z=[[v] for v in (vals if faulty.all() else clean)],
+            x=[name],
+            y=cell_ids,
+            text=[[s] for s in labels],
+            zmin=lo - p,
+            zmax=hi + p,
+            colorscale=[[0, DANGER], [0.5, WARNING], [1, SUCCESS]],
+            reversescale=reverse,
+            showscale=False,
+            xgap=2, ygap=2,
+            texttemplate="%{text}",
+            textfont=dict(size=18, color=TEXT),
+            hovertemplate=f"{name} · " + "%{y}: %{text}<extra></extra>",
+        ), row=1, col=col)
+    apply_layout(fig, title)
+    fig.update_xaxes(showticklabels=False, showgrid=False)
+    fig.update_yaxes(autorange="reversed", showgrid=False, tickfont=dict(size=18))
+    fig.update_annotations(font=dict(size=20, color=TEXT_MUT))
+    fig.update_layout(margin=dict(l=70, r=20, t=150, b=30))
+    return fig
+
 def build_figures(df):
     df = compute_ah(df)
-    t    = time_labels(df)
+    t    = elapsed_time(time_labels(df))
     t_ds = downsample(t)
     idx  = t_ds.index
 
     cell_v_cols = [c for c in df.columns if "Cell Voltage" in c and "Open" not in c]
     cell_r_cols = [c for c in df.columns if "Cell Resistance" in c]
-    last     = df.iloc[-1]
     cell_ids = [c.replace("Cell Voltage ", "C") for c in cell_v_cols]
-    cell_vals = [float(last[c]) for c in cell_v_cols]
 
     # ── Fault detection ──────────────────────────────────────────────
     CELL_V_MIN = 2.5
@@ -147,17 +199,31 @@ def build_figures(df):
         if faulted_cells[col]
     ]
 
-    # ── Clean spread (healthy cells only) ────────────────────────────
+    # ── Clean delta (healthy cells only) ────────────────────────────
     cell_v_clean = cell_v_df.where(~fault_mask)  # NaN out the bad readings
-    cell_spread = cell_v_clean.max(axis=1) - cell_v_clean.min(axis=1)
+    cell_delta = cell_v_clean.max(axis=1) - cell_v_clean.min(axis=1)
 
-    row_max = cell_v_clean.loc[cell_spread.idxmax()]
+    row_max = cell_v_clean.loc[cell_delta.idxmax()]
     max_hi = row_max.idxmax().replace("Cell Voltage ", "C")
     max_lo = row_max.idxmin().replace("Cell Voltage ", "C")
 
-    row_min = cell_v_clean.loc[cell_spread.idxmin()]
+    row_min = cell_v_clean.loc[cell_delta.idxmin()]
     min_hi = row_min.idxmax().replace("Cell Voltage ", "C")
     min_lo = row_min.idxmin().replace("Cell Voltage ", "C")
+
+    # ── Highest / lowest cell voltage across the whole test ─────────
+    cell_v_peak  = cell_v_clean.max()
+    cell_v_floor = cell_v_clean.min()
+    max_cell_v   = float(cell_v_peak.max())
+    min_cell_v   = float(cell_v_floor.min())
+    max_cell_v_id = cell_v_peak.idxmax().replace("Cell Voltage ", "C")
+    min_cell_v_id = cell_v_floor.idxmin().replace("Cell Voltage ", "C")
+
+    # ── RMS current (time-weighted; falls back to per-sample if no timestamps) ──
+    cur    = df["Pack Current"].astype(float)
+    dt_s   = df["_Time"].diff().dt.total_seconds().fillna(0)
+    t_tot  = dt_s.sum()
+    rms_cur = np.sqrt((cur**2 * dt_s).sum() / t_tot) if t_tot > 0 else np.sqrt((cur**2).mean())
 
     if cell_r_cols:
         r_df_all  = df[cell_r_cols].astype(float)
@@ -173,13 +239,13 @@ def build_figures(df):
         "soc_range":        f"{df['State of Charge'].min():.0f}–{df['State of Charge'].max():.0f}",
         "total_ah":         f"{df['Ah'].iloc[-1]:.1f}",
         "max_cur":          f"{df['Pack Current'].max():.0f}",
-        "max_temp":         f"{df['High Temperature'].max():.0f}",
-        "min_temp":         f"{df['Low Temperature'].min():.0f}",
+        "rms_cur":          f"{rms_cur:.1f}",
+        "temp_range":       f"{df['Low Temperature'].min():.0f}–{df['High Temperature'].max():.0f}",
         "v_range":          f"{df['Pack Voltage'].min():.1f}–{df['Pack Voltage'].max():.1f}",
-        "max_spread":       f"{cell_spread.max():.4f}",
-        "max_spread_cells": f"{max_hi} vs {max_lo}",
-        "min_spread":       f"{cell_spread.min():.4f}",
-        "min_spread_cells": f"{min_hi} vs {min_lo}",
+        "max_delta":       f"{cell_delta.max():.4f}",
+        "max_delta_cells": f"{max_hi} vs {max_lo}",
+        "min_delta":       f"{cell_delta.min():.4f}",
+        "min_delta_cells": f"{min_hi} vs {min_lo}",
         "max_cell_r":       f"{r_max_val:.4f}",
         "max_cell_r_id":    r_max_id,
         "min_cell_r":       f"{r_min_val:.4f}",
@@ -188,10 +254,10 @@ def build_figures(df):
         "duration":         get_duration(df),
         "faulted_cells":    ", ".join(faulted_cell_names) if faulted_cell_names else None,
         "fault_count":      len(faulted_cell_names),
-        "max_cell_v":       f"{max(cell_vals):.4f}",
-        "max_cell_v_id":    cell_ids[cell_vals.index(max(cell_vals))],
-        "min_cell_v":       f"{min(cell_vals):.4f}",
-        "min_cell_v_id":    cell_ids[cell_vals.index(min(cell_vals))],
+        "max_cell_v":       f"{max_cell_v:.4f}",
+        "max_cell_v_id":    max_cell_v_id,
+        "min_cell_v":       f"{min_cell_v:.4f}",
+        "min_cell_v_id":    min_cell_v_id,
     }
 
     # 1. Pack Voltage + SOC over time (dual y-axis)
@@ -244,38 +310,39 @@ def build_figures(df):
     apply_time_xaxis(fig_spread_t)
     fig_spread_t.update_layout(margin=dict(l=90, r=160, t=90, b=80))
 
-    # 6. Per-cell voltage heatmap (end of test)
-    fig_heatmap = go.Figure()
-    fig_heatmap.add_trace(go.Heatmap(
-        z=[cell_vals],
-        x=cell_ids,
-        y=["End of test"],
-        zmin=min(cell_vals) - 0.005,
-        zmax=max(cell_vals) + 0.005,
-        colorscale=[[0, DANGER], [0.5, WARNING], [1, SUCCESS]],
-        showscale=True,
-        colorbar=dict(title=dict(text="V", font=dict(color=TEXT)), tickfont=dict(color=TEXT)),
-        hovertemplate="%{x}: %{z:.4f} V<extra></extra>",
-    ))
-    apply_layout(fig_heatmap, "Cell balance — per-cell voltage (end of test)")
-    fig_heatmap.update_yaxes(showticklabels=False)
+    # 6. Per-cell voltage heatmaps (beginning / middle / end of test)
+    #    Side-by-side columns, cells running down the y-axis.
+    #    Middle = sample nearest the time midpoint (falls back to row midpoint).
+    #    Each column gets its own colour scale so imbalance stays visible as the
+    #    pack voltage drops; faulted readings are ignored when setting the scale.
+    if df["_Time"].notna().any():
+        t_mid   = df["_Time"].min() + (df["_Time"].max() - df["_Time"].min()) / 2
+        mid_pos = int(np.nanargmin((df["_Time"] - t_mid).abs().dt.total_seconds().to_numpy()))
+    else:
+        mid_pos = len(df) // 2
+    snapshots = [("Beginning", 0), ("Middle", mid_pos), ("End", len(df) - 1)]
 
-    # 7. Per-cell internal resistance comparison
-    fig_cell_r = go.Figure()
-    apply_layout(fig_cell_r, "Cell Resistance — end of test (Ω)")
+    def stamp(name, pos):
+        return f"{name}<br>{t.iloc[pos]:%H:%M:%S}" if pd.notna(t.iloc[pos]) else name
+
+    fig_heatmap = cell_column_heatmap(
+        "Cell balance — per-cell voltage", cell_ids,
+        [(stamp(name, pos), cell_v_df.iloc[pos], cell_v_clean.iloc[pos]) for name, pos in snapshots],
+        unit="V", fmt=".3f", pad=0.005,
+    )
+
+    # 7. Per-cell internal resistance (end of test) — low = green, high = red
     if cell_r_cols:
         r_ids  = [c.replace("Cell Resistance ", "C") for c in cell_r_cols]
-        r_vals = [float(last[c]) for c in cell_r_cols]
-        mean_r = float(np.mean(r_vals))
-        r_colors = [
-            DANGER if v > mean_r * 1.2 else (WARNING if v > mean_r * 1.1 else ACCENT)
-            for v in r_vals
-        ]
-        fig_cell_r.add_trace(go.Bar(x=r_ids, y=r_vals, marker_color=r_colors, name="Cell R"))
-        fig_cell_r.add_hline(
-            y=mean_r, line_dash="dot", line_color=TEXT_MUT,
-            annotation_text=f"mean {mean_r:.4f} Ω", annotation_font_color=TEXT_MUT,
+        r_vals = df[cell_r_cols].iloc[-1].astype(float).to_numpy()
+        header = f"{stamp('End', len(df) - 1)} · mean {np.nanmean(r_vals):.4f} Ω"
+        fig_cell_r = cell_column_heatmap(
+            "Cell resistance — end of test", r_ids,
+            [(header, r_vals, r_vals)], unit="Ω", fmt=".4f", reverse=True,
         )
+    else:
+        fig_cell_r = go.Figure()
+        apply_layout(fig_cell_r, "Cell resistance — end of test")
 
     # 8. Power output over time (V × I)
     power = df["Pack Voltage"].iloc[idx] * df["Pack Current"].iloc[idx]
@@ -322,7 +389,7 @@ def build_figures(df):
     # 11. Cell voltage delta (high – low) over time
     fig_delta = go.Figure()
     fig_delta.add_trace(go.Scatter(
-        x=t_ds, y=cell_spread.iloc[idx], mode="lines",
+        x=t_ds, y=cell_delta.iloc[idx], mode="lines",
         line=dict(color=DANGER, width=2),
         fill="tozeroy", fillcolor="rgba(163,45,45,0.15)", name="Cell ΔV",
     ))
@@ -554,6 +621,71 @@ def _render_fig_png(fig, width=600, height=240):
     has_y2 = any(getattr(t, "yaxis", None) == "y2" for t in traces)
 
     dpi = 100
+
+    # Cell column heatmaps (cell balance / cell resistance): one heatmap trace per
+    # snapshot, each a single column of cells. The PDF slot is wide, so draw them
+    # as stacked rows (cells along x) — one subplot each so they don't paint over
+    # one another.
+    heatmaps = [t for t in traces if t.type == "heatmap"]
+    if heatmaps and all(t.x is not None and len(t.x) == 1 for t in heatmaps):
+        from matplotlib.colors import Normalize
+
+        mfig, axes = plt.subplots(len(heatmaps), 1, figsize=(width/dpi, height/dpi),
+                                  dpi=dpi, sharex=True, squeeze=False)
+        axes = axes[:, 0]
+        mfig.patch.set_facecolor(BG)
+        rows = []
+        for ax, trace in zip(axes, heatmaps):
+            vals  = np.asarray(trace.z, dtype=float).ravel()
+            cells = list(trace.y) if trace.y is not None else []
+            texts = ([str(s[0]).replace("⚠ ", "!").rsplit(" ", 1)[0] for s in trace.text]
+                     if trace.text is not None else [f"{v:.3f}" for v in vals])
+            cmap  = plt.get_cmap("RdYlGn_r" if trace.reversescale else "RdYlGn")
+            norm  = Normalize(trace.zmin, trace.zmax)
+            ax.set_facecolor(BG)
+            # One tile per cell with a background-coloured gap so neighbours stay distinct
+            ax.pcolormesh(np.arange(len(vals) + 1) - 0.5, [-0.5, 0.5],
+                          np.ma.masked_invalid([vals]), cmap=cmap, norm=norm,
+                          edgecolors=BG, linewidth=2)
+            ax.set_xlim(-0.5, len(vals) - 0.5)
+            ax.set_ylim(-0.5, 0.5)
+            ax.set_yticks([0])
+            ax.set_yticklabels([trace.x[0] if trace.x is not None else ""], fontsize=6, color=TICK)
+            ax.tick_params(colors=TICK, labelsize=6, length=0)
+            for spine in ax.spines.values():
+                spine.set_visible(False)
+            rows.append((ax, vals, texts, cmap, norm))
+        if cells:
+            axes[-1].set_xticks(range(len(cells)))
+            axes[-1].set_xticklabels(cells, fontsize=6, color=TICK)
+        mfig.tight_layout(pad=0.3, h_pad=0.2)
+
+        # Size value labels to fill their tile now the layout is fixed. Tiles are
+        # usually tall and narrow, so rotating the text often fits a far larger font.
+        mfig.canvas.draw()
+        for ax, vals, texts, cmap, norm in rows:
+            box    = ax.get_window_extent()
+            tile_w = box.width / max(len(vals), 1)
+            tile_h = box.height
+            chars  = max(len(s) for s in texts) * 0.62      # approx. glyph width in ems
+            flat   = min(0.85 * tile_w / chars, 0.6 * tile_h)
+            upright = min(0.85 * tile_h / chars, 0.6 * tile_w)
+            rot    = 90 if upright > 1.2 * flat else 0
+            fs     = min(max(flat, upright), 22) * 72 / dpi
+            for i, (v, s) in enumerate(zip(vals, texts)):
+                if np.isfinite(v):
+                    r, g, b, _ = cmap(norm(v))
+                    color = "#151923" if 0.299*r + 0.587*g + 0.114*b > 0.5 else "#ffffff"
+                else:
+                    color = TICK
+                ax.text(i, 0, s, ha="center", va="center", rotation=rot,
+                        fontsize=fs, fontweight="bold", color=color)
+        buf = io.BytesIO()
+        mfig.savefig(buf, format="png", facecolor=BG, dpi=dpi)
+        plt.close(mfig)
+        buf.seek(0)
+        return buf.read()
+
     mfig, ax1 = plt.subplots(figsize=(width/dpi, height/dpi), dpi=dpi)
     mfig.patch.set_facecolor(BG)
     ax2 = ax1.twinx() if has_y2 else None
@@ -752,11 +884,11 @@ def _build_pdf(kpis, figures, vehicle_class, serial_number, date_str,
     kpi_items = [
         ("TOTAL AH",       kpis["total_ah"],        "Ah"),
         ("PEAK CURRENT",   kpis["max_cur"],          "A"),
-        ("HIGH TEMP",      kpis["max_temp"],         "°C"),
-        ("LOW TEMP",       kpis["min_temp"],         "°C"),
+        ("RMS CURRENT",    kpis["rms_cur"],          "A"),
+        ("TEMPERATURE",    kpis["temp_range"],       "°C"),
         ("PACK VOLTAGE",   kpis["v_range"],          "V"),
-        ("MAX SPREAD",     kpis["max_spread"],       "V"),
-        ("MIN SPREAD",     kpis["min_spread"],       "V"),
+        ("MAX DELTA",      kpis["max_delta"],       "V"),
+        ("MIN DELTA",      kpis["min_delta"],       "V"),
         ("HIGH CELL R",    kpis["max_cell_r"],       "Ω"),
         ("LOW CELL R",     kpis["min_cell_r"],       "Ω"),
         ("HIGHEST CELL V", kpis["max_cell_v"],       "V"),
@@ -887,11 +1019,11 @@ def update_dashboard(store, vehicle_class, serial_number):
     kpi_cols = [
         dbc.Col(kpi("Total Ah",         kpis["total_ah"],  "Ah",  "#5DCAA5"), md=2, sm=4),
         dbc.Col(kpi("Peak current",     kpis["max_cur"],   "A",   WARNING),   md=2, sm=4),
-        dbc.Col(kpi("High Temperature", kpis["max_temp"],  "°C",  DANGER),    md=2, sm=4),
-        dbc.Col(kpi("Low Temperature",  kpis["min_temp"],  "°C",  ACCENT),    md=2, sm=4),
+        dbc.Col(kpi("RMS current",      kpis["rms_cur"],   "A",   ACCENT),    md=2, sm=4),
+        dbc.Col(kpi("Temperature",      kpis["temp_range"], "°C", WARNING),   md=2, sm=4),
         dbc.Col(kpi("Pack Voltage",     kpis["v_range"],    "V",   SUCCESS),   md=2, sm=4),
-        dbc.Col(kpi("Max Cell Spread", kpis["max_spread"], "V", DANGER, comment=kpis["max_spread_cells"]), md=2, sm=4),
-        dbc.Col(kpi("Min Cell Spread", kpis["min_spread"], "V", ACCENT, comment=kpis["min_spread_cells"]), md=2, sm=4),
+        dbc.Col(kpi("Max Cell Delta", kpis["max_delta"], "V", DANGER, comment=kpis["max_delta_cells"]), md=2, sm=4),
+        dbc.Col(kpi("Min Cell Delta", kpis["min_delta"], "V", ACCENT, comment=kpis["min_delta_cells"]), md=2, sm=4),
         dbc.Col(kpi("High Cell R", kpis["max_cell_r"], "Ω", DANGER,  comment=kpis["max_cell_r_id"]), md=2, sm=4),
         dbc.Col(kpi("Low Cell R",  kpis["min_cell_r"], "Ω", "#5DCAA5", comment=kpis["min_cell_r_id"]), md=2, sm=4),
         dbc.Col(kpi("Highest Cell V", kpis["max_cell_v"], "V", DANGER,    comment=kpis["max_cell_v_id"]), md=2, sm=4),
@@ -967,9 +1099,19 @@ def close_export_modal(_):
     return False
 
 
+def _unique_path(path):
+    """`path`, or `name (1).pdf`, `name (2).pdf`, … if it already exists."""
+    n = 1
+    while path.exists():
+        path = path.with_name(f"{path.stem.split(' (')[0]} ({n}){path.suffix}")
+        n += 1
+    return path
+
+
 @app.callback(
     Output("pdf-download",  "data"),
     Output("export-done",   "data"),
+    Output("error-msg",     "children", allow_duplicate=True),
     Input("export-btn",     "n_clicks"),
     State("store",          "data"),
     State("vehicle-class",  "value"),
@@ -977,9 +1119,18 @@ def close_export_modal(_):
     prevent_initial_call=True,
 )
 def export_pdf(_, store, vehicle_class, serial_number):
-    if store is None or not vehicle_class or not serial_number:
-        return None, dash.no_update
+    # Always signal export-done so the "Generating PDF" modal never gets stuck open
+    if store is None or not vehicle_class or not serial_number or not serial_number.strip():
+        return dash.no_update, True, dash.no_update
+    try:
+        return (*_export_pdf(store, vehicle_class, serial_number), "")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return dash.no_update, True, f"PDF export failed: {e}"
 
+
+def _export_pdf(store, vehicle_class, serial_number):
     df = parse_csv(store["csv"])
     kpis, fig_pv_soc, fig_cur, fig_spread_t, fig_heatmap, fig_cell_r, \
         fig_power, fig_ah, fig_avg_temp, fig_delta, fig_r_lines = build_figures(df)
@@ -1004,7 +1155,7 @@ def export_pdf(_, store, vehicle_class, serial_number):
         "Pack Voltage & SOC Over Time":            fig_pv_soc,
         "Discharge Current (A)":                   fig_cur,
         "Power Output Over Time (W)":              fig_power,
-        "Cell Balance — Per-Cell Voltage (End of Test)": fig_heatmap,
+        "Cell Balance — Per-Cell Voltage (Begin / Mid / End)": fig_heatmap,
         "Cell Resistance — End of Test (Ω)":       fig_cell_r,
     }
 
@@ -1019,10 +1170,12 @@ def export_pdf(_, store, vehicle_class, serial_number):
 
     filename = f"{vehicle_class}_{serial_number.strip()}_{date_str}.pdf"
 
-    if getattr(sys, "frozen", False):
-        # Running as a PyInstaller exe — pywebview can't handle browser downloads,
-        # so save directly to the user's Downloads folder and open it.
-        out_path = pathlib.Path.home() / "Downloads" / filename
+    if DESKTOP_WINDOW or getattr(sys, "frozen", False):
+        # pywebview can't handle browser downloads, so save directly to the
+        # user's Downloads folder (without clobbering an open copy) and open it.
+        downloads = pathlib.Path.home() / "Downloads"
+        downloads.mkdir(exist_ok=True)
+        out_path = _unique_path(downloads / filename)
         out_path.write_bytes(pdf_bytes)
         os.startfile(str(out_path))
         return dash.no_update, True
@@ -1038,6 +1191,7 @@ if __name__ == "__main__":
     import webview
 
     PORT = 8050
+    DESKTOP_WINDOW = True
 
     def run_server():
         app.run(port=PORT, debug=False, use_reloader=False)
